@@ -1,0 +1,101 @@
+# Builds the FluentStream okf release. See FS-FORK.md.
+name: fs-release
+
+on:
+  push:
+    tags: ["v*-fs.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and release, for example v0.7.0-fs.1"
+        required: true
+
+permissions: {}
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { goos: darwin, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+    steps:
+      - name: Check the tag name
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-fs\.[0-9]+$ ]]; then
+            echo "error: tag $TAG does not look like vX.Y.Z-fs.N" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Fetch, verify, build and package
+        run: bash fs/build-release.sh "$TAG" "${{ matrix.goos }}" "${{ matrix.goarch }}"
+
+      - name: Check the printed version
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: |
+          printed="$("dist/okf_${TAG}_linux_amd64/okf" version)"
+          echo "$printed"
+          [[ "$printed" == "okf version ${TAG#v} "* ]]
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: okf_${{ env.TAG }}_${{ matrix.goos }}_${{ matrix.goarch }}
+          path: dist/okf_${{ env.TAG }}_${{ matrix.goos }}_${{ matrix.goarch }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Write checksums.txt and release notes
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum okf_*.tar.gz > checksums.txt
+          cat checksums.txt
+          # Resolved from the tag because a manual run sets GITHUB_SHA to the default branch.
+          tagged_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          {
+            echo "FluentStream build of okf, made from tag $TAG at commit $tagged_commit."
+            echo "FS-FORK.md in that commit names the pinned upstream commit."
+            echo
+            echo "Check a download before you run it:"
+            echo
+            echo '```'
+            echo "shasum -a 256 --ignore-missing -c checksums.txt"
+            echo '```'
+          } > ../notes.md
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$TAG" --notes-file notes.md \
+            release/okf_*.tar.gz release/checksums.txt
