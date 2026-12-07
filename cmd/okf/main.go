@@ -20,7 +20,8 @@ import (
 	"github.com/superops-team/okf/pkg/query"
 )
 
-const Version = "0.7.0"
+// Version must stay a var: the linker flag -X main.Version cannot set a const.
+var Version = "0.7.0"
 
 const usage = `okf - Open Knowledge Format CLI
 
